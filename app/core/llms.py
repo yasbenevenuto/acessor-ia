@@ -8,10 +8,16 @@ load_dotenv()
 # ==============================================================================
 # MODELOS
 # ==============================================================================
+# Gemini 3.5 Flash-Lite: o mais rápido e barato da linha Gemini, com chamada
+# de ferramentas (agenda e financeiro precisam disso). No plano gratuito ele
+# aceita bem mais pedidos por dia que o 2.5 Flash, que o Google aposentou e
+# desde 01/12/2026 já responde com este mesmo modelo por baixo dos panos.
+# Os Gemini 3.x não aceitam temperature/top_p: o Google fixou esses valores.
+# thinking_level="low" = pensa pouco antes de responder -> mais rápido e gasta
+# menos tokens, mas ainda raciocina o bastante para escolher a tool certa.
 llm_gemini = ChatGoogleGenerativeAI(
-    model="gemini-2.5-flash",
-    temperature=0.7,
-    top_p=0.95,
+    model="gemini-3.5-flash-lite",
+    thinking_level="low",
     api_key=os.getenv("GEMINI_API_KEY"),
 )
 
