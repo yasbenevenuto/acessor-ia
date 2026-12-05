@@ -11,6 +11,7 @@ from app.tools.calendar_mcp import carregar_tools_calendar
 from app.tools.faq import faq_retriever
 from app.tools.memoria import TOOLS_MEMORIA
 from app.tools.perfil import TOOLS_PERFIL
+from app.tools.tetos import TOOLS_TETOS
 from langchain.agents import create_agent
 import threading
 
@@ -39,7 +40,7 @@ router_app = create_agent(
 
 financeiro_app = create_agent(
     model=llm_especialista,
-    tools=TOOLS + TOOLS_MEMORIA + TOOLS_PERFIL,
+    tools=TOOLS + TOOLS_MEMORIA + TOOLS_PERFIL + TOOLS_TETOS,
     system_prompt=FINANCEIRO_PROMPT_COMPLETO,
 )
 
