@@ -1,7 +1,9 @@
 import json
 import operator
+from datetime import datetime
 from typing import Annotated
-from langchain_core.messages import RemoveMessage
+from zoneinfo import ZoneInfo
+from langchain_core.messages import RemoveMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, MessagesState, StateGraph
@@ -149,11 +151,32 @@ def no_financeiro(estado: Estado, config: RunnableConfig) -> dict:
     }
 
 
+_DIAS_SEMANA = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"]
+
+
+def _agora_sao_paulo() -> SystemMessage:
+    """Data e hora de AGORA no horário de Brasília, calculadas a cada mensagem.
+
+    O CONTEXTO_TEMPORAL do prompt é calculado uma vez só, quando o servidor sobe,
+    e no fuso do servidor (no Render, UTC). Com o servidor ligado há 3 dias,
+    "amanhã" virava o dia errado. Para a agenda isso é grave, então ela recebe
+    a hora certa a cada chamada (e esta mensagem tem prioridade sobre a do prompt).
+    """
+    agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
+    return SystemMessage(content=(
+        "### DATA E HORA ATUAL (use ESTA, ela substitui qualquer outra data do prompt)\n"
+        f"Agora é {_DIAS_SEMANA[agora.weekday()]}, {agora:%d/%m/%Y %H:%M} "
+        f"(America/Sao_Paulo, {agora:%Y-%m-%dT%H:%M:%S%z}). "
+        "Calcule 'hoje', 'amanhã', 'sexta que vem' etc. a partir daqui."
+    ))
+
+
 def no_agenda(estado: Estado, config: RunnableConfig) -> dict:
     # Mesmo motivo do no_financeiro: sem isso, uma rota inteira do assessor
     # (marcar/consultar compromissos) não deixava rastro em agentes_chamados.
     try:
-        saida = get_agenda_app().invoke({"messages": list(estado["messages"])}, config=config)
+        mensagens = [_agora_sao_paulo(), *estado["messages"]]
+        saida = get_agenda_app().invoke({"messages": mensagens}, config=config)
     except CalendarIndisponivel as e:
         # Calendar fora do ar (npx/credenciais/login pendente): responde no mesmo
         # formato JSON que o orquestrador espera, em vez de derrubar o /chat com 500.
@@ -310,4 +333,4 @@ def executar_fluxo_assessor(pergunta_usuario: str, session_id: str, user_id: str
 # `if __name__ == "__main__":`), mas era o ÚNICO ponto do sistema que chamava
 # encerrar_sessao(). Na API, esse papel passa a ser da rota
 # POST /sessions/{id}/encerrar (app/routes/sessions.py, Bloco B da Etapa 3).
-# ==============================================================================
+# ==============================================================================

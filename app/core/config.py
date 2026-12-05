@@ -25,6 +25,12 @@ QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
 GOOGLE_OAUTH_CREDENTIALS       = os.getenv("GOOGLE_OAUTH_CREDENTIALS")        # caminho do JSON OAuth (Desktop app)
 GOOGLE_CALENDAR_MCP_TOKEN_PATH = os.getenv("GOOGLE_CALENDAR_MCP_TOKEN_PATH")  # opcional: onde guardar o token
 
+# Para servidor na nuvem (ex.: Render), onde não dá para guardar arquivos nem abrir
+# o navegador para o login: cole o CONTEÚDO dos dois JSON nestas variáveis e o app
+# recria os arquivos sozinho na hora de conectar. No seu computador, deixe vazias.
+GOOGLE_OAUTH_CREDENTIALS_JSON     = os.getenv("GOOGLE_OAUTH_CREDENTIALS_JSON")      # conteúdo do gcp-oauth.keys.json
+GOOGLE_CALENDAR_MCP_TOKEN_JSON    = os.getenv("GOOGLE_CALENDAR_MCP_TOKEN_JSON")     # conteúdo do tokens.json (gerado pelo "auth")
+
 OBRIGATORIAS = {
     "GEMINI_API_KEY": GEMINI_API_KEY,
     "GROQ_API_KEY":   GROQ_API_KEY,
@@ -45,7 +51,9 @@ def validar_config() -> list[str]:
         problemas.append(f"PDF do FAQ não encontrado em: {FAQ_PDF_PATH}")
 
     # Google Calendar: não é "obrigatória" para o app subir, mas a agenda depende dela.
-    if not GOOGLE_OAUTH_CREDENTIALS:
+    if GOOGLE_OAUTH_CREDENTIALS_JSON:
+        pass  # credenciais vêm do conteúdo colado na variável (modo nuvem)
+    elif not GOOGLE_OAUTH_CREDENTIALS:
         problemas.append("Variável ausente no .env: GOOGLE_OAUTH_CREDENTIALS (agenda/Google Calendar)")
     else:
         credenciais = Path(GOOGLE_OAUTH_CREDENTIALS).expanduser()

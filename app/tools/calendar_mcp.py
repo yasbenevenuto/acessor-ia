@@ -23,8 +23,11 @@ Pré-requisitos (uma vez só): veja o passo a passo no .env.example.
 
 import asyncio
 import atexit
+import json
 import logging
+import os
 import shutil
+import tempfile
 import threading
 from concurrent.futures import TimeoutError as FuturoTimeout
 from pathlib import Path
@@ -34,14 +37,31 @@ from langchain_core.tools import StructuredTool, ToolException
 
 from app.core.config import (
     BASE_DIR,
+    GOOGLE_CALENDAR_MCP_TOKEN_JSON,
     GOOGLE_CALENDAR_MCP_TOKEN_PATH,
     GOOGLE_OAUTH_CREDENTIALS,
+    GOOGLE_OAUTH_CREDENTIALS_JSON,
 )
 
 log = logging.getLogger("assessor.calendar_mcp")
 
-# Pacote npm do servidor MCP.
-PACOTE_MCP = "@cocal/google-calendar-mcp"
+# Pacote npm do servidor MCP, com a versão FIXA: sem o "@2.8.1", o npx baixaria
+# sempre a última versão, e uma mudança nos nomes/parâmetros das tools poderia
+# quebrar a agenda sem ninguém ter mexido no código. Para atualizar, troque aqui
+# e teste de novo.
+PACOTE_MCP = "@cocal/google-calendar-mcp@2.8.1"
+
+# Variáveis do sistema que o processo do npx precisa herdar. O SDK do MCP só repassa
+# um punhado (PATH, HOME...); sem estas, o npx não consegue baixar o pacote em redes
+# com proxy (empresa, faculdade, alguns servidores na nuvem).
+VARIAVEIS_REDE = (
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+    "NODE_EXTRA_CA_CERTS", "npm_config_https_proxy", "npm_config_proxy", "npm_config_noproxy",
+    "XDG_CONFIG_HOME",
+)
+
+# Pasta onde os arquivos do "modo nuvem" (conteúdo colado nas variáveis *_JSON) são recriados.
+PASTA_NUVEM = Path(tempfile.gettempdir()) / "assessor-gcal"
 
 # O servidor expõe mais tools do que o agente precisa (contas, cores, convites...).
 # Só estas chegam ao agente — o resto fica fora do alcance do modelo de propósito.
@@ -64,7 +84,46 @@ class CalendarIndisponivel(RuntimeError):
     """O servidor MCP do Google Calendar não pôde ser iniciado/conectado."""
 
 
+def _gravar_json(conteudo: str, destino: Path, nome_variavel: str) -> Path:
+    """Valida o JSON colado numa variável de ambiente e grava em arquivo."""
+    try:
+        dados = json.loads(conteudo)
+    except json.JSONDecodeError as e:
+        raise CalendarIndisponivel(
+            f"{nome_variavel} não contém um JSON válido (cole o conteúdo do arquivo inteiro, numa linha só): {e}"
+        ) from e
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    destino.write_text(json.dumps(dados), encoding="utf-8")
+    try:
+        os.chmod(destino, 0o600)   # só o próprio usuário lê
+    except OSError:
+        pass
+    return destino
+
+
+def _caminho_token() -> str | None:
+    """Onde o MCP guarda/lê o token de login. None = padrão do próprio MCP (pasta do usuário)."""
+    if GOOGLE_CALENDAR_MCP_TOKEN_PATH:
+        caminho = Path(GOOGLE_CALENDAR_MCP_TOKEN_PATH).expanduser()
+        if not caminho.is_absolute():
+            caminho = BASE_DIR / caminho
+    elif GOOGLE_CALENDAR_MCP_TOKEN_JSON:
+        caminho = PASTA_NUVEM / "tokens.json"
+    else:
+        return None
+
+    # Modo nuvem: recria o arquivo de token a partir da variável. Só na PRIMEIRA vez:
+    # depois disso o próprio MCP atualiza o arquivo quando renova o acesso.
+    if GOOGLE_CALENDAR_MCP_TOKEN_JSON and not caminho.exists():
+        _gravar_json(GOOGLE_CALENDAR_MCP_TOKEN_JSON, caminho, "GOOGLE_CALENDAR_MCP_TOKEN_JSON")
+    return str(caminho)
+
+
 def _caminho_credenciais() -> Path:
+    if GOOGLE_OAUTH_CREDENTIALS_JSON:
+        return _gravar_json(
+            GOOGLE_OAUTH_CREDENTIALS_JSON, PASTA_NUVEM / "gcp-oauth.keys.json", "GOOGLE_OAUTH_CREDENTIALS_JSON"
+        )
     if not GOOGLE_OAUTH_CREDENTIALS:
         raise CalendarIndisponivel(
             "GOOGLE_OAUTH_CREDENTIALS não está definido no .env "
@@ -76,6 +135,37 @@ def _caminho_credenciais() -> Path:
     if not caminho.exists():
         raise CalendarIndisponivel(f"Arquivo de credenciais do Google não encontrado: {caminho}")
     return caminho
+
+
+def _explicar_erro(erro: BaseException | None) -> str:
+    """Desembrulha erros do asyncio (ExceptionGroup) para mostrar a causa real.
+
+    Sem isso, qualquer falha aparecia só como "unhandled errors in a TaskGroup",
+    o que não diz nada (era assim que um npx sem internet, por exemplo, aparecia).
+    """
+    while isinstance(erro, BaseExceptionGroup) and erro.exceptions:
+        erro = erro.exceptions[0]
+    if erro is None:
+        return "erro desconhecido"
+    return f"{type(erro).__name__}: {erro}"
+
+
+# Trechos que o servidor MCP devolve quando falta o login do Google ou ele venceu
+# (em modo "Teste" no Google Cloud, o login vale só uns 7 dias).
+_SINAIS_LOGIN = ("No valid Google account tokens", "invalid_grant", "No token file found")
+
+MENSAGEM_LOGIN = (
+    "ERRO: o Google Calendar não está conectado (login do Google ausente ou vencido). "
+    "Nenhum evento foi lido, criado ou alterado. Para resolver, quem administra o "
+    "Assessor precisa refazer o login com: npx @cocal/google-calendar-mcp auth"
+)
+
+
+def _traduzir_erro_login(texto: str) -> str:
+    """Troca o erro técnico de login por um aviso claro (o agente repassa ao usuário)."""
+    if any(sinal in texto for sinal in _SINAIS_LOGIN):
+        return MENSAGEM_LOGIN
+    return texto
 
 
 def _como_texto(resultado: Any) -> str:
@@ -121,9 +211,13 @@ class _PonteCalendar:
 
     def _conectar(self) -> None:
         credenciais = _caminho_credenciais()
-        env = {"GOOGLE_OAUTH_CREDENTIALS": str(credenciais)}
-        if GOOGLE_CALENDAR_MCP_TOKEN_PATH:
-            env["GOOGLE_CALENDAR_MCP_TOKEN_PATH"] = GOOGLE_CALENDAR_MCP_TOKEN_PATH
+        env = {k: os.environ[k] for k in VARIAVEIS_REDE if os.environ.get(k)}
+        env["GOOGLE_OAUTH_CREDENTIALS"] = str(credenciais)
+        # Pede ao servidor só as tools que o agente usa: ele sobe mais leve.
+        env["ENABLED_TOOLS"] = ",".join(sorted(TOOLS_PERMITIDAS))
+        token = _caminho_token()
+        if token:
+            env["GOOGLE_CALENDAR_MCP_TOKEN_PATH"] = token
 
         npx = shutil.which("npx")
         if not npx:
@@ -163,7 +257,7 @@ class _PonteCalendar:
             erro = self._erro
             self._derrubar()
             raise CalendarIndisponivel(
-                f"Não foi possível conectar ao Google Calendar: {erro}"
+                f"Não foi possível conectar ao Google Calendar: {_explicar_erro(erro)}"
             ) from erro
 
     async def _sessao(self, config_servidor: dict, pronto: threading.Event) -> None:
@@ -189,7 +283,7 @@ class _PonteCalendar:
                 await self._parar.wait()
         except BaseException as e:  # noqa: BLE001 — qualquer falha vira CalendarIndisponivel
             self._erro = e
-            log.error("Falha na sessão do Google Calendar MCP: %s", e)
+            log.error("Falha na sessão do Google Calendar MCP: %s", _explicar_erro(e))
         finally:
             pronto.set()
 
@@ -231,14 +325,14 @@ class _PonteCalendar:
                 tool = self._tools_async[nome]
                 loop = self._loop
             futuro = asyncio.run_coroutine_threadsafe(tool.ainvoke(argumentos), loop)
-            return _como_texto(futuro.result(timeout=TIMEOUT_CHAMADA_S))
+            return _traduzir_erro_login(_como_texto(futuro.result(timeout=TIMEOUT_CHAMADA_S)))
         except CalendarIndisponivel as e:
             return f"ERRO: Google Calendar indisponível. {e}"
         except FuturoTimeout:
             return "ERRO: o Google Calendar demorou demais para responder."
         except ToolException as e:
             # Erro "de negócio" da tool (ex.: evento não encontrado, argumento inválido).
-            return f"ERRO da tool {nome}: {e}"
+            return _traduzir_erro_login(f"ERRO da tool {nome}: {e}")
         except Exception as e:  # noqa: BLE001
             if type(e).__name__ == "McpError":
                 # Erro de protocolo do servidor (ex.: ainda não autenticado, -32600).
