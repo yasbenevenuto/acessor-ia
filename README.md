@@ -85,7 +85,8 @@ Edite o `.env` e preencha as variáveis:
 | `MONGODB_URI` | Conexão com o MongoDB (padrão: `mongodb://localhost:27017`) |
 | `QDRANT_URL` / `QDRANT_API_KEY` | Banco vetorial |
 | `GOOGLE_OAUTH_CREDENTIALS` | Caminho do JSON de credenciais OAuth do Google |
-| `GOOGLE_CALENDAR_MCP_TOKEN_PATH` | Opcional: onde guardar o token do Google |
+| `GOOGLE_CALENDAR_MCP_TOKEN_PATH` | Onde fica o token de login do Google (ex.: `secrets/tokens.json`) |
+| `GOOGLE_OAUTH_CREDENTIALS_JSON` / `GOOGLE_CALENDAR_MCP_TOKEN_JSON` | Só na nuvem (Render): o conteúdo dos dois JSON, no lugar dos caminhos |
 
 O arquivo `.env` e as credenciais do Google **não** devem ir para o Git (já estão no `.gitignore`).
 
@@ -97,14 +98,18 @@ O arquivo `.env` e as credenciais do Google **não** devem ir para o Git (já es
 2. Crie um **ID do cliente OAuth** do tipo **App para computador** (dados do usuário) e baixe o JSON.
 3. Na tela de público, adicione seu e-mail como **usuário de teste**.
 4. Salve o JSON em `secrets/gcp-oauth.keys.json` e aponte `GOOGLE_OAUTH_CREDENTIALS` para ele no `.env`.
-5. Faça o login uma vez:
+5. No `.env`, defina também `GOOGLE_CALENDAR_MCP_TOKEN_PATH=secrets/tokens.json`.
+6. Faça o login uma vez, dentro da pasta do projeto:
 
 ```powershell
-$env:GOOGLE_OAUTH_CREDENTIALS="C:\caminho\para\secrets\gcp-oauth.keys.json"
-npx @cocal/google-calendar-mcp auth
+$env:GOOGLE_OAUTH_CREDENTIALS="secrets\gcp-oauth.keys.json"
+$env:GOOGLE_CALENDAR_MCP_TOKEN_PATH="secrets\tokens.json"
+npx @cocal/google-calendar-mcp@2.8.1 auth
 ```
 
-A conexão com o Calendar só é aberta na primeira mensagem de agenda, e o servidor sobe mesmo que o Google esteja indisponível. Com o app em modo "Teste", o token expira em cerca de 7 dias; basta repetir o `auth`.
+A conexão com o Calendar só é aberta na primeira mensagem de agenda, e o servidor sobe mesmo que o Google esteja indisponível. Com o app em modo "Teste", o login vence em cerca de 7 dias (a agenda passa a responder que o Google Calendar "não está conectado"); basta repetir o `auth`, ou publicar o app na tela de consentimento para ele não vencer.
+
+**No Render:** não dá para abrir o navegador lá nem enviar a pasta `secrets/`. Faça o login no seu computador (passo 6) e, no painel do Render (Environment), crie `GOOGLE_OAUTH_CREDENTIALS_JSON` com o conteúdo de `secrets/gcp-oauth.keys.json` e `GOOGLE_CALENDAR_MCP_TOKEN_JSON` com o conteúdo de `secrets/tokens.json`. O app recria os arquivos sozinho. O Node.js já vem instalado no Render.
 
 ### FAQ
 
